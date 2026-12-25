@@ -24,6 +24,17 @@
   .controls input, .controls select { display: block; width: 100%; margin-top: 4px; padding: 10px; border: 1px solid var(--tertiary); border-radius: 6px; background: #171511; color: var(--tertiary); font: inherit; }
   .controls input:focus, .controls select:focus { outline: 2px solid var(--secondary); outline-offset: 1px; }
   .status { min-height: 22px; margin: 8px 0; color: var(--tertiary); font-size: 13px; }
+  .popular { margin: 12px 0 20px; }
+  .popular[hidden] { display: none; }
+  .popular h2 { margin-bottom: 10px; color: var(--secondary); font-size: 19px; }
+  .popular-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .popular-card { display: flex; min-width: 0; align-items: center; gap: 10px; padding: 8px; border: 1px solid #514523; border-radius: 8px; background: #171511; color: var(--tertiary); cursor: pointer; text-align: left; font: inherit; }
+  .popular-card:hover { background: #211d12; }
+  .popular-card:focus-visible { outline: 2px solid var(--secondary); }
+  .popular-card img { width: clamp(90px, 13vw, 160px); aspect-ratio: 16/9; flex-shrink: 0; border-radius: 5px; object-fit: cover; }
+  .popular-copy { min-width: 0; }
+  .popular-copy strong { display: block; font-size: 14px; line-height: 1.3; }
+  .popular-copy small { display: block; margin-top: 5px; color: var(--secondary); }
   .content { display: flex; gap: 12px; }
   .player-wrap { flex: 1; min-width: 0; }
   .player-wrap iframe { width: 100%; aspect-ratio: 16/9; border: 0; border-radius: 8px; }
@@ -37,6 +48,8 @@
   .empty { padding: 12px 6px; color: var(--tertiary); font-size: 14px; }
   @media (max-width: 700px) {
     .controls { grid-template-columns: 1fr; gap: 8px; }
+    .popular-grid { grid-template-columns: 1fr; }
+    .popular-card img { width: 120px; }
     .content { flex-direction: column; }
     .sidebar { width: 100%; max-height: none; overflow: visible; }
   }
@@ -60,6 +73,10 @@
     </select></label>
   </div>
   <div class="status" id="status" role="status" aria-live="polite"></div>
+  <section class="popular" id="popularSection" aria-labelledby="popularHeading" hidden>
+    <h2 id="popularHeading">Most viewed in this playlist</h2>
+    <div class="popular-grid" id="popularVideos"></div>
+  </section>
   <div class="content">
     <div class="player-wrap"><div id="player"></div></div>
     <div class="sidebar" id="sidebar"></div>
@@ -170,6 +187,7 @@ async function loadPlaylist(playlistId) {
         title: item.snippet.title,
         description: item.snippet.description ?? "",
         tags: [],
+        viewCount: null,
         thumb: item.snippet.thumbnails?.medium?.url
           ?? item.snippet.thumbnails?.high?.url
           ?? item.snippet.thumbnails?.default?.url
@@ -182,7 +200,7 @@ async function loadPlaylist(playlistId) {
     try {
       for (let i = 0; i < items.length; i += 50) {
         const ids = items.slice(i, i + 50).map(item => item.id).join(",");
-        const data = await youtubeApi("videos", { part: "snippet", id: ids, maxResults: "50" });
+        const data = await youtubeApi("videos", { part: "snippet,statistics", id: ids, maxResults: "50" });
         for (const video of data.items ?? []) {
           const item = byId.get(video.id);
           if (item && video.snippet) {
@@ -190,6 +208,8 @@ async function loadPlaylist(playlistId) {
             item.description = video.snippet.description ?? item.description;
             item.tags = video.snippet.tags ?? [];
             item.date = Date.parse(video.snippet.publishedAt) || item.date;
+            const views = video.statistics?.viewCount;
+            item.viewCount = views == null ? null : Number(views);
           }
         }
       }
@@ -243,6 +263,7 @@ function render() {
   const videos = visibleVideos();
   sb.replaceChildren();
   updateStatus();
+  renderPopular();
   if (!videos.length) {
     const empty = document.createElement("p");
     empty.className = "empty";
@@ -271,6 +292,49 @@ function render() {
     sb.appendChild(div);
   });
   requestAnimationFrame(reportEmbedHeight);
+}
+
+function renderPopular() {
+  const section = document.getElementById("popularSection");
+  const host = document.getElementById("popularVideos");
+  const matches = visibleVideos();
+  const popular = matches
+    .filter(video => Number.isFinite(video.viewCount))
+    .sort((a, b) => b.viewCount - a.viewCount)
+    .slice(0, 3);
+
+  document.getElementById("popularHeading").textContent =
+    document.getElementById("search").value.trim()
+      ? "Most viewed matches"
+      : "Most viewed in this playlist";
+  host.replaceChildren();
+  section.hidden = popular.length === 0;
+  popular.forEach(video => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "popular-card";
+    button.setAttribute("aria-label", `Play ${video.title}, ${video.viewCount.toLocaleString()} views`);
+    if (video.thumb) {
+      const img = document.createElement("img");
+      img.src = video.thumb;
+      img.alt = "";
+      button.appendChild(img);
+    }
+    const copy = document.createElement("span");
+    copy.className = "popular-copy";
+    const title = document.createElement("strong");
+    title.textContent = video.title;
+    const views = document.createElement("small");
+    views.textContent = `${video.viewCount.toLocaleString()} views`;
+    copy.append(title, views);
+    button.appendChild(copy);
+    button.onclick = () => {
+      currentVideoId = video.id;
+      if (playerReady) player.loadVideoById(video.id);
+      render();
+    };
+    host.appendChild(button);
+  });
 }
 
 // Player
