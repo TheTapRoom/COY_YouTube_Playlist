@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Study & Sermon Library | The Congregation of YHWH</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --primary: #0B0B0B;
+    --secondary: #D4AF37;
+    --tertiary: #DCC9A6;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, sans-serif; background: var(--primary); color: var(--tertiary); }
+  .container { max-width: 1100px; margin: 20px auto; padding: 0 12px; }
+  .page-heading { margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid var(--tertiary); }
+  .page-heading .eyebrow { color: var(--secondary); font-size: 12px; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; }
+  .page-heading h1 { margin: 6px 0; color: var(--tertiary); font-size: clamp(26px, 4vw, 38px); }
+  .page-heading p:last-child { color: var(--tertiary); font-size: 14px; }
+  .controls { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(240px, 2fr) minmax(150px, .8fr); gap: 12px; margin-bottom: 8px; }
+  .controls label { color: var(--tertiary); font-size: 13px; }
+  .controls input, .controls select { display: block; width: 100%; margin-top: 4px; padding: 10px; border: 1px solid var(--tertiary); border-radius: 6px; background: #171511; color: var(--tertiary); font: inherit; }
+  .controls input:focus, .controls select:focus { outline: 2px solid var(--secondary); outline-offset: 1px; }
+  .status { min-height: 22px; margin: 8px 0; color: var(--tertiary); font-size: 13px; }
+  .content { display: flex; gap: 12px; }
+  .player-wrap { flex: 1; min-width: 0; }
+  .player-wrap iframe { width: 100%; aspect-ratio: 16/9; border: 0; border-radius: 8px; }
+  .sidebar { width: 300px; max-height: 480px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+  .item { display: flex; width: 100%; gap: 8px; padding: 6px; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; align-items: center; text-align: left; font: inherit; }
+  .item:hover { background: #211d12; }
+  .item.active { background: #332b16; box-shadow: inset 3px 0 var(--secondary); }
+  .item:focus-visible { outline: 2px solid var(--secondary); }
+  .item img { width: 96px; height: 54px; object-fit: cover; border-radius: 4px; flex-shrink: 0; }
+  .item span { font-size: 13px; line-height: 1.3; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .empty { padding: 12px 6px; color: var(--tertiary); font-size: 14px; }
+  @media (max-width: 700px) {
+    .controls { grid-template-columns: 1fr; gap: 8px; }
+    .content { flex-direction: column; }
+    .sidebar { width: 100%; max-height: 300px; }
+  }
+</style>
+</head>
+<body>
+<div class="container">
+  <header class="page-heading">
+    <p class="eyebrow">The Congregation of YHWH</p>
+    <h1>Study &amp; Sermon Library</h1>
+    <p>Choose a playlist or search by speaker, scripture, topic, or title.</p>
+  </header>
+  <div class="controls">
+    <label>Playlist<select id="playlistSelect" aria-label="Choose a playlist"></select></label>
+    <label>Search speaker, scripture, topic, or title<input id="search" type="search" placeholder="Try a name, passage, or topic"></label>
+    <label>Sort by<select id="sort">
+      <option value="playlist">Playlist order</option>
+      <option value="newest">Newest</option>
+      <option value="oldest">Oldest</option>
+      <option value="title">Title A–Z</option>
+    </select></label>
+  </div>
+  <div class="status" id="status" role="status" aria-live="polite"></div>
+  <div class="content">
+    <div class="player-wrap"><div id="player"></div></div>
+    <div class="sidebar" id="sidebar"></div>
+  </div>
+</div>
+
+<script>
+const CHANNEL_HANDLE = "YahSavesDotOrg";
+const DEFAULT_PLAYLIST_ID = "PLfMGZnTS9vQsufdC9nK9btFa_40o0jT91";
+const API_KEY = "AIzaSyDJeMGYev8cA59O9WMqmtzD_ZMJ0IqaO3w"; // Paste your new Google Cloud API Key here
+// Add terms here when speaker, scripture, or topic details are missing from YouTube metadata.
+const VIDEO_METADATA = {
+  // "VIDEO_ID": { speaker: "Name", scripture: ["John 3"], topics: ["Sabbath"] }
+};
+let player, playerReady = false, playlists = [], items = [], currentVideoId = "", playlistRequest = 0, statusMessage = "";
+
+function normalize(value) {
+  return String(value ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
+async function youtubeApi(resource, params) {
+  const url = new URL(`https://www.googleapis.com/youtube/v3/${resource}`);
+  for (const [key, value] of Object.entries({ ...params, key: API_KEY })) {
+    url.searchParams.set(key, value);
+  }
+  const res = await fetch(url);
+  const data = await res.json();
+  if (!res.ok) {
+    const apiError = data.error;
+    const reason = apiError?.errors?.[0]?.reason;
+    throw new Error(`YouTube API ${res.status}${reason ? ` (${reason})` : ""}: ${apiError?.message ?? res.statusText}`);
+  }
+  return data;
+}
+
+async function listAll(resource, params) {
+  const result = [];
+  let pageToken;
+  do {
+    const data = await youtubeApi(resource, { ...params, ...(pageToken ? { pageToken } : {}) });
+    if (!Array.isArray(data.items)) throw new Error(`YouTube API did not return ${resource} items.`);
+    result.push(...data.items);
+    pageToken = data.nextPageToken;
+  } while (pageToken);
+  return result;
+}
+
+function updateStatus() {
+  const count = visibleVideos().length;
+  const total = items.length;
+  document.getElementById("status").textContent =
+    `${count} of ${total} videos shown. Search checks titles, descriptions, tags, and added metadata.` +
+    (statusMessage ? ` ${statusMessage}` : "");
+}
+
+async function loadPlaylists() {
+  statusMessage = "Loading channel playlists…";
+  updateStatus();
+  const channelData = await youtubeApi("channels", { part: "id", forHandle: CHANNEL_HANDLE });
+  const channelId = channelData.items?.[0]?.id;
+  if (!channelId) throw new Error(`Could not find the YouTube channel @${CHANNEL_HANDLE}.`);
+
+  const found = await listAll("playlists", {
+    part: "snippet,contentDetails",
+    maxResults: "50",
+    channelId
+  });
+  playlists = found
+    .filter(playlist => playlist.id && playlist.snippet)
+    .map(playlist => ({
+      id: playlist.id,
+      title: playlist.snippet.title,
+      count: playlist.contentDetails?.itemCount ?? 0
+    }));
+  if (!playlists.length) throw new Error("No public playlists were found for this channel.");
+
+  const select = document.getElementById("playlistSelect");
+  select.replaceChildren(...playlists.map(playlist => {
+    const option = document.createElement("option");
+    option.value = playlist.id;
+    option.textContent = `${playlist.title} (${playlist.count})`;
+    return option;
+  }));
+  const initial = playlists.find(playlist => playlist.id === DEFAULT_PLAYLIST_ID) ?? playlists[0];
+  select.value = initial.id;
+  await loadPlaylist(initial.id);
+}
+
+async function loadPlaylist(playlistId) {
+  const request = ++playlistRequest;
+  items = [];
+  currentVideoId = "";
+  statusMessage = "Loading playlist…";
+  if (playerReady) player.stopVideo();
+  render();
+
+  try {
+    const playlistItems = await listAll("playlistItems", {
+      part: "snippet,contentDetails",
+      maxResults: "50",
+      playlistId
+    });
+    if (request !== playlistRequest) return;
+    items = playlistItems
+      .filter(item => item.contentDetails?.videoId && item.snippet)
+      .map(item => ({
+        id: item.contentDetails.videoId,
+        title: item.snippet.title,
+        description: item.snippet.description ?? "",
+        tags: [],
+        thumb: item.snippet.thumbnails?.medium?.url
+          ?? item.snippet.thumbnails?.high?.url
+          ?? item.snippet.thumbnails?.default?.url
+          ?? "",
+        position: item.snippet.position,
+        date: Date.parse(item.snippet.publishedAt) || 0
+      }));
+
+    const byId = new Map(items.map(item => [item.id, item]));
+    try {
+      for (let i = 0; i < items.length; i += 50) {
+        const ids = items.slice(i, i + 50).map(item => item.id).join(",");
+        const data = await youtubeApi("videos", { part: "snippet", id: ids, maxResults: "50" });
+        for (const video of data.items ?? []) {
+          const item = byId.get(video.id);
+          if (item && video.snippet) {
+            item.title = video.snippet.title ?? item.title;
+            item.description = video.snippet.description ?? item.description;
+            item.tags = video.snippet.tags ?? [];
+            item.date = Date.parse(video.snippet.publishedAt) || item.date;
+          }
+        }
+      }
+    } catch (error) {
+      statusMessage = `Could not load YouTube tags: ${error.message}`;
+      console.error("Video metadata lookup failed:", error);
+    }
+
+    if (request !== playlistRequest) return;
+    currentVideoId = visibleVideos()[0]?.id ?? "";
+    statusMessage ||= items.length ? "" : "This playlist has no playable videos.";
+    render();
+    if (playerReady && currentVideoId) {
+      const firstVideo = items.find(item => item.id === currentVideoId);
+      if (firstVideo) player.loadVideoById(firstVideo.id);
+    }
+  } catch (error) {
+    if (request !== playlistRequest) return;
+    statusMessage = `Could not load playlist: ${error.message}`;
+    console.error("Playlist loading failed:", error);
+    render();
+  }
+}
+
+function visibleVideos() {
+  const query = normalize(document.getElementById("search").value).trim();
+  const sort = document.getElementById("sort").value;
+  const filtered = items.filter(item => {
+    const metadata = VIDEO_METADATA[item.id] ?? {};
+    const searchable = normalize([
+      item.title,
+      item.description,
+      ...(item.tags ?? []),
+      metadata.speaker,
+      ...(metadata.scripture ?? []),
+      ...(metadata.topics ?? [])
+    ].join(" "));
+    return !query || searchable.includes(query);
+  });
+
+  if (sort === "newest") filtered.sort((a, b) => b.date - a.date);
+  else if (sort === "oldest") filtered.sort((a, b) => a.date - b.date);
+  else if (sort === "title") filtered.sort((a, b) => a.title.localeCompare(b.title));
+  else filtered.sort((a, b) => a.position - b.position);
+  return filtered;
+}
+
+// Render sidebar
+function render() {
+  const sb = document.getElementById("sidebar");
+  const videos = visibleVideos();
+  sb.replaceChildren();
+  updateStatus();
+  if (!videos.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = items.length ? "No videos match that search." : "No videos to display.";
+    sb.appendChild(empty);
+  }
+  videos.forEach(video => {
+    const div = document.createElement("button");
+    div.type = "button";
+    div.className = "item" + (video.id === currentVideoId ? " active" : "");
+    div.setAttribute("aria-current", String(video.id === currentVideoId));
+    if (video.thumb) {
+      const img = document.createElement("img");
+      img.src = video.thumb;
+      img.alt = "";
+      div.appendChild(img);
+    }
+    const title = document.createElement("span");
+    title.textContent = video.title;
+    div.appendChild(title);
+    div.onclick = () => {
+      currentVideoId = video.id;
+      if (playerReady) player.loadVideoById(video.id);
+      render();
+    };
+    sb.appendChild(div);
+  });
+}
+
+// Player
+function onReady(e) {
+  playerReady = true;
+  const selected = items.find(item => item.id === currentVideoId) ?? visibleVideos()[0];
+  if (selected) {
+    currentVideoId = selected.id;
+    e.target.loadVideoById(selected.id);
+    render();
+  }
+}
+
+function onStateChange(e) {
+  if (e.data === 0) {
+    const videos = visibleVideos();
+    const currentIndex = videos.findIndex(video => video.id === currentVideoId);
+    if (currentIndex >= 0 && currentIndex < videos.length - 1) {
+      currentVideoId = videos[currentIndex + 1].id;
+      player.loadVideoById(currentVideoId);
+      render();
+    }
+  }
+}
+
+function onYouTubeIframeAPIReady() {
+  player = new YT.Player("player", {
+    width: "100%",
+    playerVars: { rel: 0, modestbranding: 1 },
+    events: { onReady, onStateChange }
+  });
+}
+
+document.getElementById("playlistSelect").addEventListener("change", event => loadPlaylist(event.target.value));
+document.getElementById("search").addEventListener("input", render);
+document.getElementById("sort").addEventListener("change", render);
+
+loadPlaylists()
+  .catch(error => {
+    statusMessage = `Could not load playlists: ${error.message}`;
+    console.error("Playlist discovery failed:", error);
+    render();
+  });
+</script>
+<script src="https://www.youtube.com/iframe_api"></script>
+</body>
+</html>
