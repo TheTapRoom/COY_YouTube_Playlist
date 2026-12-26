@@ -176,7 +176,8 @@ async function loadPlaylists() {
       id: playlist.id,
       title: playlist.snippet.title,
       count: playlist.contentDetails?.itemCount ?? 0
-    }));
+    }))
+    .sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: "base" }));
   if (!playlists.length) throw new Error("No public playlists were found for this channel.");
 
   const select = document.getElementById("playlistSelect");
